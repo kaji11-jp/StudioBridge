@@ -21,7 +21,14 @@ if ($localExe -and (Test-Path $localExe)) {
     Copy-Item $localExe $targetExe -Force
 } else {
     Write-Host "[1/2] Downloading studiobridge.exe from GitHub Releases..." -ForegroundColor Cyan
-    Invoke-WebRequest -Uri $downloadUrl -OutFile $targetExe -UseBasicParsing
+    try {
+        Invoke-WebRequest -Uri $downloadUrl -OutFile $targetExe -UseBasicParsing
+    } catch {
+        Write-Host "`nERROR: Failed to download studiobridge.exe from:" -ForegroundColor Red
+        Write-Host "  $downloadUrl" -ForegroundColor Yellow
+        Write-Host "If no GitHub Release has been published yet, push a tag (e.g. v2.0.0) or build locally with 'npm run build:exe'." -ForegroundColor Yellow
+        throw
+    }
 }
 Write-Host "  OK -> $targetExe" -ForegroundColor Green
 
