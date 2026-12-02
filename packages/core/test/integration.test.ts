@@ -835,4 +835,84 @@ describe('StudioBridge E2E Integration Suite', () => {
       await cleanupDir(testDir);
     }
   });
+
+  it('(e) multi-Studio concurrent servers & multi-client fan-out without echo', async () => {
+    const dirA = await createTempProject('multi-a');
+    const dirB = await createTempProject('multi-b');
+    const basePort = allocatePort();
+
+    const engineA = new BridgeEngine({ projectRoot: dirA, port: basePort, debounceMs: 50 });
+    const engineB = new BridgeEngine({ projectRoot: dirB, port: basePort, debounceMs: 50 });
+
+    try {
+      await engineA.start();
+      await engineB.start();
+
+      // Different projects get distinct ports and expose projectName/projectRoot on /health
+      const portA = engineA.server.getPort();
+      const portB = engineB.server.getPort();
+      assert.notEqual(portA, portB);
+
+      const healthA = await (await fetch(`http://127.0.0.1:${portA}/health`)).json() as any;
+      const healthB = await (await fetch(`http://127.0.0.1:${portB}/health`)).json() as any;
+      assert.equal(healthA.projectName, path.basename(dirA));
+      assert.equal(healthB.projectName, path.basename(dirB));
+
+      // Two Studio clients connected to the same BridgeEngine (engineA)
+      const studio1Headers = {
+        'X-StudioBridge-Token': healthA.token,
+        'X-StudioBridge-Client-Id': 'studio-win-1'
+      };
+      const studio2Headers = {
+        'X-StudioBridge-Token': healthA.token,
+        'X-StudioBridge-Client-Id': 'studio-win-2'
+      };
+
+      // Register both poll clients
+      const init1 = await fetch(`http://127.0.0.1:${portA}/poll`, { headers: studio1Headers });
+      const init2 = await fetch(`http://127.0.0.1:${portA}/poll`, { headers: studio2Headers });
+      assert.equal(init1.status, 200);
+      assert.equal(init2.status, 200);
+
+      // Local edit on disk should be delivered to BOTH Studio clients
+      await fs.writeFile(path.join(dirA, 'ServerScriptService/Shared.luau'), 'print("from local")\n', 'utf8');
+      await sleep(250);
+
+      const poll1 = await (await fetch(`http://127.0.0.1:${portA}/poll`, { headers: studio1Headers })).json() as any;
+      const poll2 = await (await fetch(`http://127.0.0.1:${portA}/poll`, { headers: studio2Headers })).json() as any;
+      assert.equal(poll1.events.length, 1);
+      assert.equal(poll2.events.length, 1);
+      assert.equal(poll1.events[0].path, 'ServerScriptService/Shared.luau');
+      assert.equal(poll2.events[0].path, 'ServerScriptService/Shared.luau');
+
+      // Studio 1 pushes an edit -> Studio 2 receives it, Studio 1 does NOT receive echo
+      const pushRes = await fetch(`http://127.0.0.1:${portA}/push`, {
+        method: 'POST',
+        headers: { ...studio1Headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          events: [
+            {
+              type: 'upsert',
+              path: 'ServerScriptService/Shared.luau',
+              className: 'Script',
+              source: 'print("from studio 1")\n'
+            }
+          ]
+        })
+      });
+      assert.equal(pushRes.status, 200);
+
+      await sleep(200);
+      const afterPush1 = await (await fetch(`http://127.0.0.1:${portA}/poll`, { headers: studio1Headers })).json() as any;
+      const afterPush2 = await (await fetch(`http://127.0.0.1:${portA}/poll`, { headers: studio2Headers })).json() as any;
+      assert.equal(afterPush1.events.length, 0, 'Sender Studio 1 must not receive its own push as echo');
+      assert.equal(afterPush2.events.length, 1, 'Peer Studio 2 must receive Studio 1 push');
+      assert.equal(afterPush2.events[0].source, 'print("from studio 1")\n');
+    } finally {
+      await engineA.stop().catch(() => {});
+      await engineB.stop().catch(() => {});
+      await cleanupDir(dirA);
+      await cleanupDir(dirB);
+    }
+  });
 });

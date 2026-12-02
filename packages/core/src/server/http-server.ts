@@ -41,6 +41,15 @@ interface BufferedSseEvent {
   payload: ServerEventPayload;
 }
 
+interface PollClientState {
+  queue: SyncEvent[];
+  lastSeenAt: number;
+  batchSeq: number;
+  emptyEtag: string;
+}
+
+const POLL_CLIENT_TTL_MS = 60_000;
+
 export class BridgeServer extends EventEmitter {
   private server: http.Server | null = null;
   private port: number;
@@ -71,6 +80,8 @@ export class BridgeServer extends EventEmitter {
 
   private pollBatchSeq: number = 0;
   private emptyPollEtag: string = '"poll-0-empty"';
+  private pollClients: Map<string, PollClientState> = new Map();
+  private readonly onFileWatcherChange: (event: SyncEvent) => void;
 
   constructor(
     options: HttpServerOptions,
@@ -96,6 +107,11 @@ export class BridgeServer extends EventEmitter {
     this.contextManager = contextManager;
     this.sourcemapGenerator = sourcemapGenerator;
     this.fileWatcher = fileWatcher;
+
+    this.onFileWatcherChange = (event: SyncEvent) => {
+      this.fanOutEventToPollClients(event);
+    };
+    this.fileWatcher.on('change', this.onFileWatcherChange);
   }
 
   getPort(): number {
@@ -213,6 +229,59 @@ export class BridgeServer extends EventEmitter {
     }
 
     await this.removeSessionFile();
+    this.fileWatcher.off('change', this.onFileWatcherChange);
+    this.pollClients.clear();
+  }
+
+  private pruneExpiredPollClients(now = Date.now()): void {
+    for (const [id, client] of this.pollClients.entries()) {
+      if (now - client.lastSeenAt > POLL_CLIENT_TTL_MS) {
+        this.pollClients.delete(id);
+      }
+    }
+  }
+
+  private getOrCreatePollClient(clientId: string): PollClientState {
+    const now = Date.now();
+    this.pruneExpiredPollClients(now);
+    let client = this.pollClients.get(clientId);
+    if (!client) {
+      client = {
+        queue: [],
+        lastSeenAt: now,
+        batchSeq: 0,
+        emptyEtag: `"poll-${clientId}-0-empty"`
+      };
+      this.pollClients.set(clientId, client);
+    } else {
+      client.lastSeenAt = now;
+    }
+    return client;
+  }
+
+  private enqueueEventForClient(client: PollClientState, event: SyncEvent): void {
+    client.queue = client.queue.filter(e => e.path !== event.path);
+    client.queue.push(event);
+  }
+
+  private fanOutEventToPollClients(event: SyncEvent, excludeClientId?: string): void {
+    this.pruneExpiredPollClients();
+    for (const [id, client] of this.pollClients.entries()) {
+      if (excludeClientId && id === excludeClientId) continue;
+      this.enqueueEventForClient(client, event);
+    }
+  }
+
+  private extractClientId(req: http.IncomingMessage, url: URL): string | undefined {
+    const headerVal = req.headers['x-studiobridge-client-id'];
+    if (typeof headerVal === 'string' && headerVal.trim().length > 0) {
+      return headerVal.trim();
+    }
+    const queryVal = url.searchParams.get('clientId');
+    if (queryVal && queryVal.trim().length > 0) {
+      return queryVal.trim();
+    }
+    return undefined;
   }
 
   private handleHttpRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
@@ -242,7 +311,7 @@ export class BridgeServer extends EventEmitter {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, X-StudioBridge-Token, Authorization, Last-Event-ID, If-None-Match'
+        'Content-Type, X-StudioBridge-Token, X-StudioBridge-Client-Id, Authorization, Last-Event-ID, If-None-Match'
       );
     }
 
@@ -283,7 +352,7 @@ export class BridgeServer extends EventEmitter {
 
     const task = (async () => {
       try {
-        await this.handleRoute(pathname, req, res);
+        await this.handleRoute(pathname, req, res, url);
       } catch (err: any) {
         console.error(`Error handling ${req.method} ${pathname}:`, err);
         if (!res.headersSent) {
@@ -499,16 +568,25 @@ export class BridgeServer extends EventEmitter {
     }
   }
 
-  private async handleRoute(pathname: string, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  private async handleRoute(
+    pathname: string,
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    url: URL
+  ): Promise<void> {
     // 1. GET /health
     if (pathname === '/health' && req.method === 'GET') {
       this.lastStudioConnectedAt = Date.now();
+      this.pruneExpiredPollClients();
       this.sendJson(res, 200, {
         status: 'ok',
         version: '2.0.0',
         name: 'StudioBridge',
         port: this.port,
         token: this.authToken,
+        projectRoot: this.projectRoot,
+        projectName: path.basename(this.projectRoot),
+        connectedClients: this.pollClients.size,
         lastStudioConnectedAt: this.lastStudioConnectedAt
       });
       return;
@@ -555,6 +633,10 @@ export class BridgeServer extends EventEmitter {
     // 3. POST /push (Studio -> Local diffs)
     if (pathname === '/push' && req.method === 'POST') {
       this.lastStudioConnectedAt = Date.now();
+      const senderClientId = this.extractClientId(req, url);
+      if (senderClientId) {
+        this.getOrCreatePollClient(senderClientId);
+      }
       const body = await this.readJsonBody(req);
       const events = (body.events || []) as SyncEvent[];
       const results: any[] = [];
@@ -615,6 +697,7 @@ export class BridgeServer extends EventEmitter {
             // Already removed
           }
           await this.stateManager.removeFile(relPath);
+          this.fanOutEventToPollClients({ type: 'delete', path: relPath }, senderClientId);
           results.push({ path: relPath, status: 'deleted' });
           continue;
         }
@@ -678,16 +761,37 @@ export class BridgeServer extends EventEmitter {
             await fs.writeFile(fullPath, merge.mergedContent!, 'utf8');
             await this.stateManager.updateFile(relPath, merge.mergedContent!, className);
 
+            this.fanOutEventToPollClients(
+              {
+                type: 'upsert',
+                path: relPath,
+                className,
+                hash: computeHash(merge.mergedContent!),
+                source: merge.mergedContent!
+              },
+              senderClientId
+            );
             results.push({ path: relPath, status: 'merged' });
             continue;
           }
         }
 
         // Standard update (no local conflict)
-        this.fileWatcher.suppress(relPath, computeHash(remoteSource));
+        const remoteHash = computeHash(remoteSource);
+        this.fileWatcher.suppress(relPath, remoteHash);
         await fs.mkdir(path.dirname(fullPath), { recursive: true });
         await fs.writeFile(fullPath, remoteSource, 'utf8');
         await this.stateManager.updateFile(relPath, remoteSource, className);
+        this.fanOutEventToPollClients(
+          {
+            type: 'upsert',
+            path: relPath,
+            className,
+            hash: remoteHash,
+            source: remoteSource
+          },
+          senderClientId
+        );
         results.push({ path: relPath, status: 'synced' });
       }
 
@@ -706,6 +810,42 @@ export class BridgeServer extends EventEmitter {
     // 4. GET /poll (Studio polls local changes)
     if (pathname === '/poll' && req.method === 'GET') {
       this.lastStudioConnectedAt = Date.now();
+      const clientId = this.extractClientId(req, url);
+
+      if (clientId) {
+        const isNewClient = !this.pollClients.has(clientId);
+        const client = this.getOrCreatePollClient(clientId);
+
+        if (isNewClient && this.fileWatcher.hasPending()) {
+          const initialPending = this.fileWatcher.drainQueue();
+          for (const ev of initialPending) {
+            this.fanOutEventToPollClients(ev);
+          }
+        }
+
+        const events = client.queue;
+        client.queue = [];
+
+        if (events.length === 0) {
+          const ifNoneMatch = req.headers['if-none-match'];
+          if (typeof ifNoneMatch === 'string' && ifNoneMatch.trim() === client.emptyEtag) {
+            res.writeHead(304, { ETag: client.emptyEtag });
+            res.end();
+            return;
+          }
+          res.setHeader('ETag', client.emptyEtag);
+          this.sendJson(res, 200, { events: [], etag: client.emptyEtag });
+          return;
+        }
+
+        client.batchSeq++;
+        const batchEtag = `"poll-${clientId}-${client.batchSeq}"`;
+        client.emptyEtag = `"poll-${clientId}-${client.batchSeq}-empty"`;
+        res.setHeader('ETag', batchEtag);
+        this.sendJson(res, 200, { events, etag: batchEtag });
+        return;
+      }
+
       const events = this.fileWatcher.drainQueue();
 
       if (events.length === 0) {

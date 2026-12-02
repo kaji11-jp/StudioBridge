@@ -58,9 +58,45 @@ detailLabel.TextXAlignment = Enum.TextXAlignment.Left
 detailLabel.TextTruncate = Enum.TextTruncate.AtEnd
 detailLabel.Parent = frame
 
+local portLabel = Instance.new("TextLabel")
+portLabel.Size = UDim2.new(0, 36, 0, 26)
+portLabel.Position = UDim2.new(0, 10, 0, 54)
+portLabel.Text = "Port:"
+portLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
+portLabel.BackgroundTransparency = 1
+portLabel.Font = Enum.Font.SourceSansBold
+portLabel.TextSize = 13
+portLabel.TextXAlignment = Enum.TextXAlignment.Left
+portLabel.Parent = frame
+
+local portBox = Instance.new("TextBox")
+portBox.Size = UDim2.new(1, -114, 0, 26)
+portBox.Position = UDim2.new(0, 48, 0, 54)
+portBox.PlaceholderText = "Auto (34872-34882)"
+portBox.Text = ""
+portBox.ClearTextOnFocus = false
+portBox.BackgroundColor3 = Color3.fromRGB(26, 26, 26)
+portBox.TextColor3 = Color3.fromRGB(235, 235, 235)
+portBox.PlaceholderColor3 = Color3.fromRGB(130, 130, 130)
+portBox.Font = Enum.Font.SourceSans
+portBox.TextSize = 13
+portBox.BorderSizePixel = 0
+portBox.Parent = frame
+
+local scanButton = Instance.new("TextButton")
+scanButton.Size = UDim2.new(0, 52, 0, 26)
+scanButton.Position = UDim2.new(1, -62, 0, 54)
+scanButton.Text = "Scan"
+scanButton.BackgroundColor3 = Color3.fromRGB(70, 75, 85)
+scanButton.TextColor3 = Color3.fromRGB(240, 240, 240)
+scanButton.Font = Enum.Font.SourceSansBold
+scanButton.TextSize = 13
+scanButton.BorderSizePixel = 0
+scanButton.Parent = frame
+
 local connectButton = Instance.new("TextButton")
-connectButton.Size = UDim2.new(1, -20, 0, 32)
-connectButton.Position = UDim2.new(0, 10, 0, 56)
+connectButton.Size = UDim2.new(1, -20, 0, 30)
+connectButton.Position = UDim2.new(0, 10, 0, 86)
 connectButton.Text = "Connect"
 connectButton.BackgroundColor3 = Color3.fromRGB(50, 120, 200)
 connectButton.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -70,8 +106,8 @@ connectButton.BorderSizePixel = 0
 connectButton.Parent = frame
 
 local pullButton = Instance.new("TextButton")
-pullButton.Size = UDim2.new(1, -20, 0, 32)
-pullButton.Position = UDim2.new(0, 10, 0, 94)
+pullButton.Size = UDim2.new(1, -20, 0, 30)
+pullButton.Position = UDim2.new(0, 10, 0, 122)
 pullButton.Text = "Pull from Studio (Export to Local)"
 pullButton.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
 pullButton.TextColor3 = Color3.fromRGB(220, 220, 220)
@@ -82,8 +118,8 @@ pullButton.Parent = frame
 
 local notifHeader = Instance.new("TextLabel")
 notifHeader.Size = UDim2.new(1, -80, 0, 20)
-notifHeader.Position = UDim2.new(0, 10, 0, 134)
-notifHeader.Text = "Notifications & Conflicts"
+notifHeader.Position = UDim2.new(0, 10, 0, 158)
+notifHeader.Text = "Servers & Notifications"
 notifHeader.TextColor3 = Color3.fromRGB(200, 200, 200)
 notifHeader.BackgroundTransparency = 1
 notifHeader.Font = Enum.Font.SourceSansBold
@@ -93,7 +129,7 @@ notifHeader.Parent = frame
 
 local clearButton = Instance.new("TextButton")
 clearButton.Size = UDim2.new(0, 55, 0, 20)
-clearButton.Position = UDim2.new(1, -65, 0, 134)
+clearButton.Position = UDim2.new(1, -65, 0, 158)
 clearButton.Text = "Clear"
 clearButton.BackgroundColor3 = Color3.fromRGB(55, 55, 55)
 clearButton.TextColor3 = Color3.fromRGB(200, 200, 200)
@@ -103,8 +139,8 @@ clearButton.BorderSizePixel = 0
 clearButton.Parent = frame
 
 local notifList = Instance.new("ScrollingFrame")
-notifList.Size = UDim2.new(1, -20, 1, -168)
-notifList.Position = UDim2.new(0, 10, 0, 158)
+notifList.Size = UDim2.new(1, -20, 1, -190)
+notifList.Position = UDim2.new(0, 10, 0, 182)
 notifList.BackgroundColor3 = Color3.fromRGB(26, 26, 26)
 notifList.BorderSizePixel = 0
 notifList.ScrollBarThickness = 6
@@ -189,7 +225,7 @@ end
 
 clearButton.MouseButton1Click:Connect(function()
   for _, ch in ipairs(notifList:GetChildren()) do
-    if ch:IsA("Frame") then
+    if ch:IsA("Frame") or ch:IsA("TextButton") then
       ch:Destroy()
     end
   end
@@ -326,30 +362,105 @@ ScriptEditorService.TextDocumentDidChange:Connect(function(document)
   end
 end)
 
+local function connectToServer(targetPort: number?)
+  local ok, multipleServers = sync:connect(targetPort)
+  if ok then
+    if sync.connectedPort then
+      portBox.Text = tostring(sync.connectedPort)
+    end
+    local label = if sync.projectName and sync.connectedPort
+      then string.format(":%d (%s)", sync.connectedPort, sync.projectName)
+      else sync.serverUrl
+    print("[StudioBridge] Connected to Local Bridge Server at " .. label)
+    addNotification("info", "Connected", label)
+
+    -- Send initial tree (time-sliced)
+    task.spawn(function()
+      pcall(function()
+        local tree = TreeExporter.generate()
+        HttpService:RequestAsync({
+          Url = sync.serverUrl .. "/tree",
+          Method = "POST",
+          Headers = sync:buildHeaders({ ["Content-Type"] = "application/json" }),
+          Body = HttpService:JSONEncode({ tree = tree })
+        })
+      end)
+    end)
+  elseif multipleServers and #multipleServers > 1 then
+    for _, srv in ipairs(multipleServers) do
+      notifOrder += 1
+      local btn = Instance.new("TextButton")
+      btn.Size = UDim2.new(1, -6, 0, 34)
+      btn.LayoutOrder = -notifOrder
+      btn.BorderSizePixel = 0
+      btn.BackgroundColor3 = Color3.fromRGB(45, 75, 115)
+      btn.TextColor3 = Color3.fromRGB(240, 245, 255)
+      btn.Font = Enum.Font.SourceSansBold
+      btn.TextSize = 12
+      btn.TextXAlignment = Enum.TextXAlignment.Left
+      btn.TextTruncate = Enum.TextTruncate.AtEnd
+      btn.Text = string.format("  Connect :%d - %s (%d clients)", srv.port, srv.projectName, srv.connectedClients)
+      btn.Parent = notifList
+
+      btn.MouseButton1Click:Connect(function()
+        if sync.state ~= "disconnected" then
+          sync:disconnect()
+        end
+        portBox.Text = tostring(srv.port)
+        connectToServer(srv.port)
+      end)
+    end
+    sync:disconnect()
+  else
+    local targetText = if targetPort then ("port " .. tostring(targetPort)) else "ports 34872-34882"
+    warn("[StudioBridge] Could not connect to local server on " .. targetText)
+    addNotification("error", "Connection Failed", "No server found on " .. targetText)
+    sync:disconnect()
+  end
+end
+
+scanButton.MouseButton1Click:Connect(function()
+  task.spawn(function()
+    local servers = sync:scanServers()
+    if #servers == 0 then
+      addNotification("warn", "Scan Complete", "No StudioBridge servers found (34872-34882)")
+      return
+    end
+    for _, srv in ipairs(servers) do
+      notifOrder += 1
+      local btn = Instance.new("TextButton")
+      btn.Size = UDim2.new(1, -6, 0, 34)
+      btn.LayoutOrder = -notifOrder
+      btn.BorderSizePixel = 0
+      btn.BackgroundColor3 = Color3.fromRGB(45, 75, 115)
+      btn.TextColor3 = Color3.fromRGB(240, 245, 255)
+      btn.Font = Enum.Font.SourceSansBold
+      btn.TextSize = 12
+      btn.TextXAlignment = Enum.TextXAlignment.Left
+      btn.TextTruncate = Enum.TextTruncate.AtEnd
+      btn.Text = string.format("  Connect :%d - %s (%d clients)", srv.port, srv.projectName, srv.connectedClients)
+      btn.Parent = notifList
+
+      btn.MouseButton1Click:Connect(function()
+        if sync.state ~= "disconnected" then
+          sync:disconnect()
+        end
+        portBox.Text = tostring(srv.port)
+        connectToServer(srv.port)
+      end)
+    end
+  end)
+end)
+
 connectButton.MouseButton1Click:Connect(function()
   if sync.state == "disconnected" then
-    local ok = sync:connect()
-    if ok then
-      print("[StudioBridge] Connected to Local Bridge Server at " .. sync.serverUrl)
-      addNotification("info", "Connected", sync.serverUrl)
-
-      -- Send initial tree (time-sliced)
-      task.spawn(function()
-        pcall(function()
-          local tree = TreeExporter.generate()
-          HttpService:RequestAsync({
-            Url = sync.serverUrl .. "/tree",
-            Method = "POST",
-            Headers = sync:buildHeaders({ ["Content-Type"] = "application/json" }),
-            Body = HttpService:JSONEncode({ tree = tree })
-          })
-        end)
-      end)
-    else
-      warn("[StudioBridge] Could not connect to local server at " .. sync.serverUrl)
-      addNotification("error", "Connection Failed", "Server not reachable at " .. sync.serverUrl)
-      sync:disconnect()
+    local trimmedPort = string.gsub(portBox.Text or "", "%s+", "")
+    local explicitPort = if trimmedPort ~= "" then tonumber(trimmedPort) else nil
+    if trimmedPort ~= "" and (not explicitPort or explicitPort < 1 or explicitPort > 65535) then
+      addNotification("error", "Invalid Port", "Enter a port number (1-65535) or leave blank for Auto")
+      return
     end
+    connectToServer(explicitPort)
   else
     sync:disconnect()
     print("[StudioBridge] Disconnected.")

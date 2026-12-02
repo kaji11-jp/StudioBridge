@@ -63,7 +63,10 @@ function SyncManager.new()
   self.connected = false
   self.state = "disconnected" -- "disconnected" | "connected" | "retrying" | "syncing"
   self.manualDisconnect = true
+  self.clientId = HttpService:GenerateGUID(false)
   self.serverUrl = Config.SERVER_URL
+  self.connectedPort = nil :: number?
+  self.projectName = nil :: string?
   self.sessionToken = nil :: string?
   self.lastPollEtag = nil :: string?
 
@@ -107,7 +110,9 @@ function SyncManager:emitQueueCount()
 end
 
 function SyncManager:buildHeaders(extra: { [string]: string }?): { [string]: string }
-  local headers: { [string]: string } = {}
+  local headers: { [string]: string } = {
+    ["X-StudioBridge-Client-Id"] = self.clientId
+  }
   if self.sessionToken and self.sessionToken ~= "" then
     headers["X-StudioBridge-Token"] = self.sessionToken
     headers["Authorization"] = "Bearer " .. self.sessionToken
@@ -455,7 +460,16 @@ function SyncManager:trackScript(instance: Instance)
   self.trackedConnections[instance] = conns
 end
 
-function SyncManager:probeHealth(url: string): (boolean, string?)
+export type ServerInfo = {
+  url: string,
+  port: number,
+  projectName: string,
+  projectRoot: string,
+  token: string?,
+  connectedClients: number
+}
+
+function SyncManager:probeHealth(url: string): (boolean, string?, ServerInfo?)
   local success, response = pcall(function()
     return HttpService:RequestAsync({
       Url = url .. "/health",
@@ -464,56 +478,96 @@ function SyncManager:probeHealth(url: string): (boolean, string?)
   end)
 
   if not success or not response or not response.Success then
-    return false, nil
+    return false, nil, nil
   end
 
   local token: string? = nil
+  local info: ServerInfo? = nil
   local okDecode, data = pcall(function()
     return HttpService:JSONDecode(response.Body)
   end)
   if okDecode and type(data) == "table" then
     token = data.token or data.sessionToken
+    local portNum = tonumber(data.port) or tonumber(string.match(url, ":(%d+)$")) or 34872
+    info = {
+      url = url,
+      port = portNum,
+      projectName = if type(data.projectName) == "string" and data.projectName ~= "" then data.projectName else ("Port " .. tostring(portNum)),
+      projectRoot = if type(data.projectRoot) == "string" then data.projectRoot else "",
+      token = token,
+      connectedClients = tonumber(data.connectedClients) or 0
+    }
   end
 
-  return true, token
+  return true, token, info
 end
 
-function SyncManager:connect(): boolean
+function SyncManager:scanServers(): { ServerInfo }
+  local servers: { ServerInfo } = {}
+  local host = Config.HOST or "127.0.0.1"
+  local startPort = Config.PORT_RANGE_START or 34872
+  local endPort = Config.PORT_RANGE_END or 34882
+
+  for port = startPort, endPort do
+    local candidate = string.format("http://%s:%d", host, port)
+    local ok, _, info = self:probeHealth(candidate)
+    if ok and info then
+      table.insert(servers, info)
+    end
+  end
+
+  return servers
+end
+
+function SyncManager:connect(targetPort: number?): (boolean, { ServerInfo }?)
   self.manualDisconnect = false
   if self.retryThread then
     task.cancel(self.retryThread)
     self.retryThread = nil
   end
 
-  local ok, token = self:probeHealth(self.serverUrl)
-  if not ok and Config.PORT_RANGE_START and Config.PORT_RANGE_END then
-    for port = Config.PORT_RANGE_START, Config.PORT_RANGE_END do
-      local candidate = string.format("http://%s:%d", Config.HOST or "127.0.0.1", port)
-      if candidate ~= self.serverUrl then
-        local found, foundToken = self:probeHealth(candidate)
-        if found then
-          self.serverUrl = candidate
-          ok = true
-          token = foundToken
-          self:notify("info", "Port Discovered", "Connected on " .. candidate)
-          break
-        end
-      end
+  local host = Config.HOST or "127.0.0.1"
+  local ok = false
+  local token: string? = nil
+  local selectedInfo: ServerInfo? = nil
+
+  if targetPort then
+    local candidate = string.format("http://%s:%d", host, targetPort)
+    ok, token, selectedInfo = self:probeHealth(candidate)
+    if ok then
+      self.serverUrl = candidate
+    end
+  else
+    local servers = self:scanServers()
+    if #servers == 1 then
+      selectedInfo = servers[1]
+      self.serverUrl = selectedInfo.url
+      token = selectedInfo.token
+      ok = true
+    elseif #servers > 1 then
+      self:setState("disconnected", string.format("%d servers running - select port", #servers))
+      self:notify("warn", "Multiple Servers Found", "Select a target port/project from Scan list")
+      return false, servers
     end
   end
 
   if ok then
     self.sessionToken = token
+    self.connectedPort = if selectedInfo then selectedInfo.port else targetPort
+    self.projectName = if selectedInfo then selectedInfo.projectName else nil
     self.lastPollEtag = nil
     self.retryAttempt = 0
-    self:setState("connected")
+    local label = if self.projectName and self.connectedPort
+      then string.format(":%d (%s)", self.connectedPort, self.projectName)
+      else self.serverUrl
+    self:setState("connected", label)
     if next(self.pendingChanges) ~= nil then
       self:flushChanges()
     end
-    return true
+    return true, nil
   end
 
-  return false
+  return false, nil
 end
 
 function SyncManager:disconnect()
@@ -551,7 +605,7 @@ function SyncManager:handleNetworkFailure(reason: string)
     self.retryThread = nil
     if self.manualDisconnect then return end
 
-    local ok = self:connect()
+    local ok = self:connect(self.connectedPort)
     if ok then
       self:notify("info", "Reconnected", "Restored connection to " .. self.serverUrl)
     else
