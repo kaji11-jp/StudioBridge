@@ -8,6 +8,7 @@ import { BridgeEngine, ContextManager } from '@studiobridge/core';
 import { exec } from 'node:child_process';
 import { promisify } from 'node:util';
 import { runDoctor, printDoctorReport } from './doctor.js';
+import { startMcpServer } from './mcp.js';
 
 const execAsync = promisify(exec);
 
@@ -156,10 +157,30 @@ program
   });
 
 program
+  .command('mcp')
+  .description('Start StudioBridge as a stdio MCP server for Antigravity, Claude Code, and Codex')
+  .option('-d, --dir <path>', 'Project root directory')
+  .option('-p, --port <number>', 'Preferred port for local HTTP server', '34872')
+  .option('--autostart', 'Automatically start the sync server when the MCP server launches', false)
+  .action(async options => {
+    const projectRoot = resolveProjectRoot(options.dir);
+    const port = parseInt(options.port, 10);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      console.error(`Invalid port: ${options.port}. Must be an integer between 1 and 65535.`);
+      process.exit(1);
+    }
+    await startMcpServer({
+      projectRoot,
+      port,
+      autostart: Boolean(options.autostart)
+    });
+  });
+
+program
   .command('install')
-  .description('Install StudioBridge globally to user PATH and setup Studio plugin')
+  .description('Install StudioBridge CLI to user PATH')
   .action(async () => {
-    console.log(pc.cyan(pc.bold('\n🚀 Installing StudioBridge to system...')));
+    console.log(pc.cyan(pc.bold('\n🚀 Installing StudioBridge CLI to system...')));
 
     const localAppData = process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || 'C:\\', 'AppData', 'Local');
     const installDir = path.join(localAppData, 'Programs', 'StudioBridge');
@@ -202,43 +223,14 @@ program
       console.warn(pc.yellow(`⚠️ Failed to update PATH automatically: ${err.message}`));
     }
 
-    // Install Roblox Studio Plugin if possible, or print Creator Store link
-    const robloxPluginsDir = path.join(localAppData, 'Roblox', 'Plugins');
-    let pluginInstalled = false;
-    try {
-      await fs.mkdir(robloxPluginsDir, { recursive: true });
-      const pluginTarget = path.join(robloxPluginsDir, 'StudioBridge.server.luau');
-      
-      const candidates = [
-        path.join(path.dirname(currentExe), 'StudioBridge.server.luau'),
-        path.join(path.dirname(currentExe), 'plugin', 'StudioBridge.server.luau'),
-        path.join(path.dirname(currentExe), '..', 'plugin', 'StudioBridge.server.luau'),
-        path.join(process.cwd(), 'plugin', 'StudioBridge.server.luau')
-      ];
+    console.log(pc.blue(`\nℹ Roblox Studio Plugin (Creator Store):`));
+    console.log(pc.cyan(`  https://create.roblox.com/store/asset/104187612371514`));
 
-      for (const cand of candidates) {
-        try {
-          await fs.access(cand);
-          await fs.copyFile(cand, pluginTarget);
-          console.log(pc.green(`✔ Installed Roblox Studio plugin to: ${pluginTarget}`));
-          pluginInstalled = true;
-          break;
-        } catch {
-          // Continue searching
-        }
-      }
-    } catch {
-      // Ignore if roblox directory is not accessible
-    }
-
-    if (!pluginInstalled) {
-      console.log(pc.blue(`ℹ Roblox Studio Plugin (Creator Store):`));
-      console.log(pc.cyan(`  https://create.roblox.com/store/asset/104187612371514`));
-    }
-
-    console.log(pc.bold(pc.green('\n🎉 StudioBridge has been successfully installed!')));
-    console.log(pc.white('You can now open any terminal/PowerShell window in any folder and run:'));
-    console.log(pc.cyan(pc.bold('   studiobridge start\n')));
+    console.log(pc.bold(pc.green('\n🎉 StudioBridge CLI has been installed!')));
+    console.log(pc.white('Run in your project folder:'));
+    console.log(pc.cyan(pc.bold('   studiobridge start')));
+    console.log(pc.white('Or register as an MCP server (Antigravity / Claude Code / Codex):'));
+    console.log(pc.cyan(pc.bold('   studiobridge mcp --autostart\n')));
   });
 
 // If no command is provided (e.g. double-clicked in Windows Explorer), default to "start"

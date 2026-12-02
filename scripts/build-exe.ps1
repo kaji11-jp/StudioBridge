@@ -29,38 +29,12 @@ npx postject $exeOutput NODE_SEA_BLOB $blobFile --sentinel-fuse NODE_SEA_FUSE_fc
 # Clean intermediate build files
 Remove-Item $bundleJs, $blobFile -ErrorAction SilentlyContinue
 
-# Distribution Staging Folder
-$stageDir = Join-Path $distBin "StudioBridge"
-if (Test-Path $stageDir) {
-    Remove-Item $stageDir -Recurse -Force
-}
-New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
-
-Write-Host "📂 Assembling distribution files in $stageDir..." -ForegroundColor Cyan
-$pluginSrc = Join-Path $PSScriptRoot "..\plugin\StudioBridge.server.luau"
-$installerSrc = Join-Path $PSScriptRoot "..\install.bat"
+# Copy standalone installer & guide alongside studiobridge.exe
+$psInstallerSrc = Join-Path $PSScriptRoot "..\install.ps1"
 $guideSrc = Join-Path $PSScriptRoot "..\SETUP_GUIDE.md"
-
-Copy-Item $exeOutput $stageDir -Force
-Copy-Item $pluginSrc $stageDir -Force
-Copy-Item $installerSrc $stageDir -Force
-Copy-Item $guideSrc $stageDir -Force
-
-# Also keep root copies in dist-bin
-Copy-Item $pluginSrc $distBin -Force
-Copy-Item $installerSrc $distBin -Force
+Copy-Item $psInstallerSrc $distBin -Force
 Copy-Item $guideSrc $distBin -Force
 
-# Create ZIP archive containing the StudioBridge folder
-Write-Host "🗜️ Creating distribution ZIP (StudioBridge-v2.0-Windows.zip)..." -ForegroundColor Cyan
-$zipOutput = Join-Path $distBin "StudioBridge-v2.0-Windows.zip"
-if (Test-Path $zipOutput) {
-    Remove-Item $zipOutput -Force
-}
-
-Compress-Archive -Path "$stageDir\*" -DestinationPath $zipOutput -Force
-Remove-Item $stageDir -Recurse -Force
-
 Write-Host "`n🎉 Build & Packaging complete!" -ForegroundColor Green
-Write-Host "   Distribution Package : $zipOutput" -ForegroundColor White
-Write-Host "   Executable           : $exeOutput" -ForegroundColor White
+Write-Host "   Executable : $exeOutput" -ForegroundColor White
+Write-Host "   Installer  : $(Join-Path $distBin 'install.ps1')" -ForegroundColor White
