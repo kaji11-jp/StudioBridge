@@ -14,6 +14,8 @@ export class BridgeEngine extends EventEmitter {
   public readonly fileWatcher: FileWatcher;
   public readonly server: BridgeServer;
   private isRunning: boolean = false;
+  private sourcemapQueue: Promise<void> = Promise.resolve();
+  private sourcemapScheduled: boolean = false;
 
   constructor(config: BridgeConfig) {
     super();
@@ -49,8 +51,17 @@ export class BridgeEngine extends EventEmitter {
         data: { direction: 'localToStudio', event },
         timestamp: new Date().toISOString()
       });
-      // Re-generate sourcemap on local changes
-      this.sourcemapGenerator.generate(this.stateManager.getAllFiles()).catch(() => {});
+      // Re-generate sourcemap on local changes (coalesced)
+      this.scheduleSourcemapUpdate();
+    });
+  }
+
+  private scheduleSourcemapUpdate(): void {
+    if (this.sourcemapScheduled) return;
+    this.sourcemapScheduled = true;
+    this.sourcemapQueue = this.sourcemapQueue.then(async () => {
+      this.sourcemapScheduled = false;
+      await this.sourcemapGenerator.generate(this.stateManager.getAllFiles()).catch(() => {});
     });
   }
 
@@ -72,6 +83,8 @@ export class BridgeEngine extends EventEmitter {
 
     await this.fileWatcher.stop();
     await this.server.stop();
+    await this.stateManager.flush();
+    await this.sourcemapQueue;
 
     this.isRunning = false;
     this.emit('stopped');

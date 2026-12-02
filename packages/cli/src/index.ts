@@ -7,6 +7,7 @@ import fs from 'node:fs/promises';
 import { BridgeEngine, ContextManager } from '@studiobridge/core';
 import { exec } from 'node:child_process';
 import { promisify } from 'node:util';
+import { runDoctor, printDoctorReport } from './doctor.js';
 
 const execAsync = promisify(exec);
 
@@ -32,6 +33,10 @@ program
   .action(async options => {
     const projectRoot = resolveProjectRoot(options.dir);
     const port = parseInt(options.port, 10);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      console.error(pc.red(`Invalid port: ${options.port}. Must be an integer between 1 and 65535.`));
+      process.exit(1);
+    }
 
     // Ensure watched root folders exist if user starts in empty project
     const defaultDirs = [
@@ -46,7 +51,6 @@ program
 
     console.log(pc.cyan(pc.bold('\n🌉 StudioBridge v2.0')));
     console.log(pc.gray(`Project root: ${projectRoot}`));
-    console.log(pc.gray(`Server address: http://127.0.0.1:${port}`));
     console.log(pc.gray('--------------------------------------------------'));
 
     const engine = new BridgeEngine({
@@ -54,12 +58,16 @@ program
       port
     });
 
-    engine.on('started', info => {
-      console.log(pc.green(`✔ Local Bridge Server is running on port ${info.port}`));
+    engine.on('started', () => {
+      const actualPort = engine.server.getPort();
+      if (actualPort !== port) {
+        console.log(pc.yellow(`⚠ Port ${port} was in use; bound to available port ${actualPort}`));
+      }
+      console.log(pc.green(`✔ Local Bridge Server is running on http://127.0.0.1:${actualPort}`));
       console.log(pc.blue(`ℹ Ready for Roblox Studio plugin connection.\n`));
       console.log(pc.dim(`Endpoints:`));
-      console.log(pc.dim(`  - Studio Sync: http://127.0.0.1:${info.port}/health`));
-      console.log(pc.dim(`  - Live Events (SSE): http://127.0.0.1:${info.port}/events`));
+      console.log(pc.dim(`  - Studio Sync: http://127.0.0.1:${actualPort}/health`));
+      console.log(pc.dim(`  - Live Events (SSE): http://127.0.0.1:${actualPort}/events`));
       console.log(pc.dim(`  - AI Context: .studiobridge/output.log & tree.txt\n`));
     });
 
@@ -72,17 +80,34 @@ program
       console.error(pc.red(`Server error: ${err.message}`));
     });
 
-    await engine.start();
+    try {
+      await engine.start();
+    } catch (err: any) {
+      console.error(pc.red(`✖ Failed to start StudioBridge: ${err?.message || err}`));
+      process.exit(1);
+    }
 
-    // Handle graceful shutdown
-    const shutdown = async () => {
-      console.log(pc.yellow('\nShutting down StudioBridge...'));
-      await engine.stop();
-      process.exit(0);
+    // Handle graceful shutdown (wait for in-flight file writes)
+    let isShuttingDown = false;
+    const shutdown = async (signal: string) => {
+      if (isShuttingDown) {
+        console.log(pc.red('\nForce exiting...'));
+        process.exit(1);
+      }
+      isShuttingDown = true;
+      console.log(pc.yellow(`\nReceived ${signal}. Shutting down StudioBridge (draining in-flight writes)...`));
+      try {
+        await engine.stop();
+        console.log(pc.green('✔ Shutdown complete.'));
+        process.exit(0);
+      } catch (err: any) {
+        console.error(pc.red(`Error during shutdown: ${err?.message || err}`));
+        process.exit(1);
+      }
     };
 
-    process.on('SIGINT', shutdown);
-    process.on('SIGTERM', shutdown);
+    process.on('SIGINT', () => void shutdown('SIGINT'));
+    process.on('SIGTERM', () => void shutdown('SIGTERM'));
   });
 
 program
@@ -104,8 +129,30 @@ program
     const projectRoot = resolveProjectRoot(options.dir);
     const { SourcemapGenerator } = await import('@studiobridge/core');
     const generator = new SourcemapGenerator(projectRoot);
-    const map = await generator.generate();
+    await generator.generate();
     console.log(pc.green('✔ Generated .studiobridge/sourcemap.json'));
+  });
+
+program
+  .command('doctor')
+  .description('Diagnose StudioBridge server connection and sourcemap.json integrity')
+  .option('-d, --dir <path>', 'Project root directory')
+  .option('-p, --port <number>', 'Port to probe for the local HTTP server')
+  .action(async options => {
+    const projectRoot = resolveProjectRoot(options.dir);
+    let port: number | undefined;
+    if (options.port !== undefined) {
+      port = parseInt(options.port, 10);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        console.error(pc.red(`Invalid port: ${options.port}. Must be an integer between 1 and 65535.`));
+        process.exit(1);
+      }
+    }
+    const report = await runDoctor(projectRoot, port);
+    printDoctorReport(report);
+    if (!report.healthy) {
+      process.exitCode = 1;
+    }
   });
 
 program

@@ -1,5 +1,6 @@
 local HttpService = game:GetService("HttpService")
 local LogService = game:GetService("LogService")
+local RunService = game:GetService("RunService")
 local ScriptEditorService = game:GetService("ScriptEditorService")
 
 local Config = require(script.Parent.Config)
@@ -20,85 +21,276 @@ local widgetInfo = DockWidgetPluginGuiInfo.new(
   Enum.InitialDockState.Right,
   false,
   false,
+  280,
+  340,
   240,
-  200,
-  200,
-  150
+  220
 )
 local widget = plugin:CreateDockWidgetPluginGui("StudioBridgeGui", widgetInfo)
 widget.Title = "StudioBridge Sync"
 
--- Simple UI Frame
 local frame = Instance.new("Frame")
 frame.Size = UDim2.new(1, 0, 1, 0)
 frame.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+frame.BorderSizePixel = 0
 frame.Parent = widget
 
 local statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.new(1, -20, 0, 30)
-statusLabel.Position = UDim2.new(0, 10, 0, 10)
+statusLabel.Size = UDim2.new(1, -20, 0, 24)
+statusLabel.Position = UDim2.new(0, 10, 0, 8)
 statusLabel.Text = "Status: Disconnected"
 statusLabel.TextColor3 = Color3.fromRGB(255, 100, 100)
 statusLabel.BackgroundTransparency = 1
 statusLabel.Font = Enum.Font.SourceSansBold
 statusLabel.TextSize = 16
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
 statusLabel.Parent = frame
 
+local detailLabel = Instance.new("TextLabel")
+detailLabel.Size = UDim2.new(1, -20, 0, 18)
+detailLabel.Position = UDim2.new(0, 10, 0, 32)
+detailLabel.Text = "Queued: 0"
+detailLabel.TextColor3 = Color3.fromRGB(180, 180, 180)
+detailLabel.BackgroundTransparency = 1
+detailLabel.Font = Enum.Font.SourceSans
+detailLabel.TextSize = 13
+detailLabel.TextXAlignment = Enum.TextXAlignment.Left
+detailLabel.TextTruncate = Enum.TextTruncate.AtEnd
+detailLabel.Parent = frame
+
 local connectButton = Instance.new("TextButton")
-connectButton.Size = UDim2.new(1, -20, 0, 35)
-connectButton.Position = UDim2.new(0, 10, 0, 45)
+connectButton.Size = UDim2.new(1, -20, 0, 32)
+connectButton.Position = UDim2.new(0, 10, 0, 56)
 connectButton.Text = "Connect"
 connectButton.BackgroundColor3 = Color3.fromRGB(50, 120, 200)
 connectButton.TextColor3 = Color3.fromRGB(255, 255, 255)
 connectButton.Font = Enum.Font.SourceSansBold
 connectButton.TextSize = 14
+connectButton.BorderSizePixel = 0
 connectButton.Parent = frame
 
 local pullButton = Instance.new("TextButton")
-pullButton.Size = UDim2.new(1, -20, 0, 35)
-pullButton.Position = UDim2.new(0, 10, 0, 90)
+pullButton.Size = UDim2.new(1, -20, 0, 32)
+pullButton.Position = UDim2.new(0, 10, 0, 94)
 pullButton.Text = "Pull from Studio (Export to Local)"
 pullButton.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
 pullButton.TextColor3 = Color3.fromRGB(220, 220, 220)
 pullButton.Font = Enum.Font.SourceSans
 pullButton.TextSize = 14
+pullButton.BorderSizePixel = 0
 pullButton.Parent = frame
+
+local notifHeader = Instance.new("TextLabel")
+notifHeader.Size = UDim2.new(1, -80, 0, 20)
+notifHeader.Position = UDim2.new(0, 10, 0, 134)
+notifHeader.Text = "Notifications & Conflicts"
+notifHeader.TextColor3 = Color3.fromRGB(200, 200, 200)
+notifHeader.BackgroundTransparency = 1
+notifHeader.Font = Enum.Font.SourceSansBold
+notifHeader.TextSize = 13
+notifHeader.TextXAlignment = Enum.TextXAlignment.Left
+notifHeader.Parent = frame
+
+local clearButton = Instance.new("TextButton")
+clearButton.Size = UDim2.new(0, 55, 0, 20)
+clearButton.Position = UDim2.new(1, -65, 0, 134)
+clearButton.Text = "Clear"
+clearButton.BackgroundColor3 = Color3.fromRGB(55, 55, 55)
+clearButton.TextColor3 = Color3.fromRGB(200, 200, 200)
+clearButton.Font = Enum.Font.SourceSans
+clearButton.TextSize = 12
+clearButton.BorderSizePixel = 0
+clearButton.Parent = frame
+
+local notifList = Instance.new("ScrollingFrame")
+notifList.Size = UDim2.new(1, -20, 1, -168)
+notifList.Position = UDim2.new(0, 10, 0, 158)
+notifList.BackgroundColor3 = Color3.fromRGB(26, 26, 26)
+notifList.BorderSizePixel = 0
+notifList.ScrollBarThickness = 6
+notifList.AutomaticCanvasSize = Enum.AutomaticSize.Y
+notifList.CanvasSize = UDim2.new(0, 0, 0, 0)
+notifList.Parent = frame
+
+local notifLayout = Instance.new("UIListLayout")
+notifLayout.SortOrder = Enum.SortOrder.LayoutOrder
+notifLayout.Padding = UDim.new(0, 4)
+notifLayout.Parent = notifList
+
+local notifOrder = 0
+local MAX_NOTIFICATIONS = 30
+
+local function addNotification(kind: string, title: string, detail: string?)
+  notifOrder += 1
+  local card = Instance.new("Frame")
+  card.Size = UDim2.new(1, -6, 0, if detail and detail ~= "" then 38 else 22)
+  card.LayoutOrder = -notifOrder -- Newest at top
+  card.BorderSizePixel = 0
+
+  if kind == "conflict" then
+    card.BackgroundColor3 = Color3.fromRGB(95, 45, 30)
+  elseif kind == "error" then
+    card.BackgroundColor3 = Color3.fromRGB(85, 35, 35)
+  elseif kind == "warn" then
+    card.BackgroundColor3 = Color3.fromRGB(75, 60, 25)
+  else
+    card.BackgroundColor3 = Color3.fromRGB(40, 48, 56)
+  end
+
+  local titleLbl = Instance.new("TextLabel")
+  titleLbl.Size = UDim2.new(1, -8, 0, 18)
+  titleLbl.Position = UDim2.new(0, 4, 0, 2)
+  titleLbl.BackgroundTransparency = 1
+  titleLbl.Font = Enum.Font.SourceSansBold
+  titleLbl.TextSize = 12
+  titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+  titleLbl.TextTruncate = Enum.TextTruncate.AtEnd
+  titleLbl.Text = string.format("[%s] %s", os.date("%H:%M:%S"), title)
+  titleLbl.TextColor3 = if kind == "conflict"
+    then Color3.fromRGB(255, 190, 120)
+    elseif kind == "warn" then Color3.fromRGB(255, 220, 120)
+    elseif kind == "error" then Color3.fromRGB(255, 140, 140)
+    else Color3.fromRGB(220, 235, 255)
+  titleLbl.Parent = card
+
+  if detail and detail ~= "" then
+    local detailLbl = Instance.new("TextLabel")
+    detailLbl.Size = UDim2.new(1, -8, 0, 16)
+    detailLbl.Position = UDim2.new(0, 4, 0, 19)
+    detailLbl.BackgroundTransparency = 1
+    detailLbl.Font = Enum.Font.SourceSans
+    detailLbl.TextSize = 11
+    detailLbl.TextXAlignment = Enum.TextXAlignment.Left
+    detailLbl.TextTruncate = Enum.TextTruncate.AtEnd
+    detailLbl.Text = detail
+    detailLbl.TextColor3 = Color3.fromRGB(205, 205, 205)
+    detailLbl.Parent = card
+  end
+
+  card.Parent = notifList
+
+  -- Trim old notifications
+  local children = notifList:GetChildren()
+  local frames = {}
+  for _, ch in ipairs(children) do
+    if ch:IsA("Frame") then
+      table.insert(frames, ch)
+    end
+  end
+  if #frames > MAX_NOTIFICATIONS then
+    table.sort(frames, function(a, b)
+      return a.LayoutOrder < b.LayoutOrder
+    end)
+    for i = MAX_NOTIFICATIONS + 1, #frames do
+      frames[i]:Destroy()
+    end
+  end
+end
+
+clearButton.MouseButton1Click:Connect(function()
+  for _, ch in ipairs(notifList:GetChildren()) do
+    if ch:IsA("Frame") then
+      ch:Destroy()
+    end
+  end
+end)
 
 toggleButton.Click:Connect(function()
   widget.Enabled = not widget.Enabled
 end)
 
--- Initialize listeners for all target services
+local currentQueueCount = 0
+local currentDetailText = ""
+
+local function refreshDetailLabel()
+  if currentDetailText ~= "" then
+    detailLabel.Text = string.format("Queued: %d | %s", currentQueueCount, currentDetailText)
+  else
+    detailLabel.Text = string.format("Queued: %d", currentQueueCount)
+  end
+end
+
+sync.onStateChanged = function(state: string, detail: string?)
+  currentDetailText = detail or ""
+  if state == "connected" then
+    statusLabel.Text = "Status: Connected"
+    statusLabel.TextColor3 = Color3.fromRGB(100, 255, 100)
+    connectButton.Text = "Disconnect"
+    connectButton.BackgroundColor3 = Color3.fromRGB(200, 60, 60)
+  elseif state == "syncing" then
+    statusLabel.Text = "Status: Syncing..."
+    statusLabel.TextColor3 = Color3.fromRGB(100, 200, 255)
+    connectButton.Text = "Disconnect"
+    connectButton.BackgroundColor3 = Color3.fromRGB(200, 60, 60)
+  elseif state == "retrying" then
+    statusLabel.Text = "Status: Reconnecting..."
+    statusLabel.TextColor3 = Color3.fromRGB(255, 190, 80)
+    connectButton.Text = "Cancel Retry"
+    connectButton.BackgroundColor3 = Color3.fromRGB(180, 110, 40)
+  else
+    statusLabel.Text = "Status: Disconnected"
+    statusLabel.TextColor3 = Color3.fromRGB(255, 100, 100)
+    connectButton.Text = "Connect"
+    connectButton.BackgroundColor3 = Color3.fromRGB(50, 120, 200)
+  end
+  refreshDetailLabel()
+end
+
+sync.onQueueChanged = function(count: number)
+  currentQueueCount = count
+  refreshDetailLabel()
+end
+
+sync.onNotification = function(kind: string, title: string, detail: string?)
+  addNotification(kind, title, detail)
+end
+
+-- Initialize listeners for all target services (time-sliced initial scan)
 local function setupServiceListeners()
+  local budget = Config.FRAME_BUDGET_SECONDS or 0.004
+
   for _, serviceName in ipairs(Config.TARGET_SERVICES) do
     local service = game:FindService(serviceName)
     if service then
-      -- Track existing scripts
-      for _, desc in ipairs(service:GetDescendants()) do
-        if desc:IsA("LuaSourceContainer") then
-          sync:trackScript(desc)
+      -- Time-slice initial script tracking so large places never freeze on startup
+      task.spawn(function()
+        local sliceStart = os.clock()
+        local stack: { Instance } = { service }
+        while #stack > 0 do
+          if os.clock() - sliceStart >= budget then
+            pcall(function()
+              RunService.Heartbeat:Wait()
+            end)
+            sliceStart = os.clock()
+          end
+          local current = table.remove(stack) :: Instance
+          if current == service or current.Parent ~= nil then
+            if current:IsA("LuaSourceContainer") then
+              sync:trackScript(current)
+            end
+            for _, child in ipairs(current:GetChildren()) do
+              table.insert(stack, child)
+            end
+          end
         end
-      end
+      end)
 
-      -- Track newly added instances
       service.DescendantAdded:Connect(function(desc)
         if desc:IsA("LuaSourceContainer") then
           sync:trackScript(desc)
-          -- If added while connected, send creation to local
-          if sync.connected then
+          if sync.connected or sync.state == "retrying" then
             task.delay(0.1, function()
-              if desc.Parent and sync.connected then
+              if desc.Parent and not sync.manualDisconnect then
                 sync:handleSourceChanged(desc, (desc :: any).Source)
               end
             end)
           end
         elseif desc:IsA("Folder") then
-          -- Watch folder rename to update child paths
           desc:GetPropertyChangedSignal("Name"):Connect(function()
             for _, child in ipairs(desc:GetDescendants()) do
               if child:IsA("LuaSourceContainer") then
                 sync:trackScript(child)
-                if sync.connected then
+                if not sync.manualDisconnect then
                   sync:handleSourceChanged(child, (child :: any).Source)
                 end
               end
@@ -107,7 +299,6 @@ local function setupServiceListeners()
         end
       end)
 
-      -- Track removed instances
       service.DescendantRemoving:Connect(function(desc)
         if desc:IsA("LuaSourceContainer") then
           sync:handleInstanceRemoved(desc)
@@ -121,7 +312,7 @@ setupServiceListeners()
 
 -- 1. ScriptEditorService.TextDocumentDidChange listener for real-time keystroke sync
 ScriptEditorService.TextDocumentDidChange:Connect(function(document)
-  if not sync.connected then return end
+  if sync.manualDisconnect and sync.state == "disconnected" then return end
 
   local scriptInstance = document:GetScript()
   if not scriptInstance then return end
@@ -135,74 +326,61 @@ ScriptEditorService.TextDocumentDidChange:Connect(function(document)
   end
 end)
 
--- Connection Handling
-local function setConnected(connected: boolean)
-  sync.connected = connected
-  if connected then
-    statusLabel.Text = "Status: Connected"
-    statusLabel.TextColor3 = Color3.fromRGB(100, 255, 100)
-    connectButton.Text = "Disconnect"
-    connectButton.BackgroundColor3 = Color3.fromRGB(200, 60, 60)
-  else
-    statusLabel.Text = "Status: Disconnected"
-    statusLabel.TextColor3 = Color3.fromRGB(255, 100, 100)
-    connectButton.Text = "Connect"
-    connectButton.BackgroundColor3 = Color3.fromRGB(50, 120, 200)
-  end
-end
-
 connectButton.MouseButton1Click:Connect(function()
-  if not sync.connected then
-    local success, response = pcall(function()
-      return HttpService:RequestAsync({
-        Url = Config.SERVER_URL .. "/health",
-        Method = "GET"
-      })
-    end)
+  if sync.state == "disconnected" then
+    local ok = sync:connect()
+    if ok then
+      print("[StudioBridge] Connected to Local Bridge Server at " .. sync.serverUrl)
+      addNotification("info", "Connected", sync.serverUrl)
 
-    if success and response.Success then
-      setConnected(true)
-      print("[StudioBridge] Connected to Local Bridge Server.")
-
-      -- Send initial tree
+      -- Send initial tree (time-sliced)
       task.spawn(function()
         pcall(function()
           local tree = TreeExporter.generate()
           HttpService:RequestAsync({
-            Url = Config.SERVER_URL .. "/tree",
+            Url = sync.serverUrl .. "/tree",
             Method = "POST",
-            Headers = { ["Content-Type"] = "application/json" },
+            Headers = sync:buildHeaders({ ["Content-Type"] = "application/json" }),
             Body = HttpService:JSONEncode({ tree = tree })
           })
         end)
       end)
     else
-      warn("[StudioBridge] Could not connect to local server at " .. Config.SERVER_URL)
+      warn("[StudioBridge] Could not connect to local server at " .. sync.serverUrl)
+      addNotification("error", "Connection Failed", "Server not reachable at " .. sync.serverUrl)
+      sync:disconnect()
     end
   else
-    setConnected(false)
+    sync:disconnect()
     print("[StudioBridge] Disconnected.")
+    addNotification("info", "Disconnected", "Manual disconnect")
   end
 end)
 
 pullButton.MouseButton1Click:Connect(function()
   if not sync.connected then
     warn("[StudioBridge] Please connect first before pulling.")
+    addNotification("warn", "Not Connected", "Connect before pulling from Studio")
     return
   end
-  local ok = sync:exportAll()
-  if ok then
-    print("[StudioBridge] Successfully exported all scripts to local folder.")
-  else
-    warn("[StudioBridge] Export failed.")
-  end
+  task.spawn(function()
+    local ok = sync:exportAll()
+    if ok then
+      print("[StudioBridge] Successfully exported all scripts to local folder.")
+    else
+      warn("[StudioBridge] Export failed.")
+    end
+  end)
 end)
 
 -- Polling Loop
 task.spawn(function()
   while true do
     if sync.connected then
-      sync:poll()
+      sync:poll(function(events)
+        currentDetailText = string.format("Last sync: %s (%d)", os.date("%H:%M:%S"), #events)
+        refreshDetailLabel()
+      end)
     end
     task.wait(Config.POLL_INTERVAL)
   end
@@ -236,9 +414,9 @@ task.spawn(function()
       logQueue = {}
       pcall(function()
         HttpService:RequestAsync({
-          Url = Config.SERVER_URL .. "/logs",
+          Url = sync.serverUrl .. "/logs",
           Method = "POST",
-          Headers = { ["Content-Type"] = "application/json" },
+          Headers = sync:buildHeaders({ ["Content-Type"] = "application/json" }),
           Body = HttpService:JSONEncode({ logs = batch })
         })
       end)
